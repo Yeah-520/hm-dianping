@@ -20,139 +20,177 @@ import static com.hmdp.utils.RedisConstants.*;
 @Component
 public class CacheClient {
     private final StringRedisTemplate stringRedisTemplate;
-    private static final ExecutorService CACHE_REBUILD_EXECUTOR = Executors.newFixedThreadPool(10);
 
     public CacheClient(StringRedisTemplate stringRedisTemplate) {
         this.stringRedisTemplate = stringRedisTemplate;
     }
 
-    public void set(String key, Object value, Long time, TimeUnit unit) {
+    /**
+     * 将数据加入Redis，并设置有效期
+     *
+     * @param key   缓存key
+     * @param value 缓存数据值
+     * @param time  有效时间
+     * @param unit  有效时间单位
+     */
+    public void set(String key, Object value, long time, TimeUnit unit) {
         stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(value), time, unit);
     }
 
-    public void setWithLogicalExpire(String key, Object value, Long time, TimeUnit unit) {
+    /**
+     * 将数据加入Redis，并设置逻辑过期时间（实际有效期为永久）
+     *
+     * @param key        缓存key
+     * @param value      缓存数据值
+     * @param expireTime 逻辑过期时间
+     * @param unit       时间单位
+     */
+    public void setWithLogicalExpire(String key, Object value, long expireTime, TimeUnit unit) {
+        // 封装逻辑过期数据（热点数据）
         RedisData redisData = new RedisData();
+        // 设置缓存数据
         redisData.setData(value);
-        redisData.setExpireTime(LocalDateTime.now().plusSeconds(unit.toSeconds(time)));
+        // 设置逻辑过期时间=当前时间+有效期TTL，unit.toSeconds()将时间统一转换为秒
+        redisData.setExpireTime(LocalDateTime.now().plusSeconds(unit.toSeconds(expireTime)));
+        // 将逻辑过期数据写入Redis，不设置TTL过期时间，key永久有效，真正的过期时间为逻辑过期时间
         stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(redisData));
     }
 
     /**
-     * 根据指定的key查询缓存，并通过dbFallback获取数据并写入缓存
+     * 根据id查询数据（使用缓存空值法解决缓存穿透）
      *
-     * @param keyPrefix  缓存key的前缀
-     * @param id         缓存key的后缀
-     * @param type       返回对象的类型
-     * @param dbFallback 获取数据的函数
-     * @param time       缓存的过期时间
+     * @param keyPrefix  缓存key前缀
+     * @param id         查询id，与缓存key前缀拼接
+     * @param type       查询数据的Class类型
+     * @param dbFallback 根据id查询数据的函数式接口
+     * @param time       有效期
      * @param unit       时间单位
-     * @param <R>        返回对象的类型
-     * @param <ID>       缓存key的类型
-     * @return 缓存中的数据或通过dbFallback获取的数据
+     * @param <R>
+     * @param <ID>
+     * @return
      */
-    public <R, ID> R queryWithPassThrough(String keyPrefix, ID id, Class<R> type, Function<ID, R> dbFallback, Long time, TimeUnit unit) {
-        String key = keyPrefix + id;
-
-        String Json = stringRedisTemplate.opsForValue().get(key);
-
-        if (StrUtil.isNotBlank(Json)) {
-            return JSONUtil.toBean(Json, type);
+    public <R, ID> R handleCachePenetrationByBlankValue(String keyPrefix, ID id, Class<R> type, Function<ID, R> dbFallback, long time, TimeUnit unit) {
+        // 从缓存中查询数据
+        String cacheKey = keyPrefix + id;
+        String json = stringRedisTemplate.opsForValue().get(cacheKey);
+        // 判断缓存是否命中
+        if (StrUtil.isNotBlank(json)) {
+            // 缓存命中，直接返回
+            return JSONUtil.toBean(json, type);
         }
-
-        if (Json == null) {
+        // 防止缓存穿透：缓存未命中，判断缓存中命中的是否是空值（isNotBlank把null和空字符串给排除了）
+        if ("".equals(json)) {
+            // 当前数据是空字符串（说明该数据是之前缓存的空对象），返回null
             return null;
         }
-
+        // 缓存未命中，交给调用者查询数据库
         R r = dbFallback.apply(id);
-
+        // 数据库中不存在，将空值写入redis
         if (r == null) {
-            stringRedisTemplate.opsForValue().set(key, "", CACHE_NULL_TTL, TimeUnit.MINUTES);
+            stringRedisTemplate.opsForValue().set(cacheKey, "", CACHE_NULL_TTL, TimeUnit.MINUTES);
+            // 返回null
             return null;
         }
-
-        set(key, r, time, unit);
-
+        // 数据库中存在，重建缓存，并返回店铺数据
+        this.set(cacheKey, r, time, unit);
         return r;
     }
 
     /**
-     * 根据指定的key查询缓存，并通过dbFallback获取数据并写入缓存
-     *
-     * @param keyPrefix  缓存key的前缀
-     * @param id         缓存key的后缀
-     * @param type       返回对象的类型
-     * @param dbFallback 获取数据的函数
-     * @param time       缓存的过期时间
-     * @param unit       时间单位
-     * @param <R>        返回对象的类型
-     * @param <ID>       缓存key的类型
-     * @return 缓存中的数据或通过dbFallback获取的数据
+     * 缓存重建线程池
      */
-    public <R, ID> R handleCacheBreakdownByLogicalExpire(String keyPrefix, String lockKeyPrefix,
-                                                         ID id, Class<R> type, Function<ID, R> dbFallback, Long time, TimeUnit unit) {
-        String key = keyPrefix + id;
+    private static final ExecutorService CACHE_REBUILD_EXECUTOR = Executors.newFixedThreadPool(10);
 
-        String json = stringRedisTemplate.opsForValue().get(key);
+
+    /**
+     * 根据id查询热点数据（使用逻辑过期解决缓存击穿）
+     *
+     * @param cacheKeyPrefix 缓存key前缀
+     * @param id             查询id，与缓存key前缀拼接
+     * @param type           查询数据的Class类型
+     * @param lockKeyPrefix  缓存数据锁前缀，与查询id拼接
+     * @param dbFallback     根据id查询数据的函数式接口
+     * @param expireTime     逻辑过期时间
+     * @param unit           时间单位
+     * @param <R>
+     * @param <ID>
+     * @return
+     */
+    public <R, ID> R handleCacheBreakdownByLogicalExpire(String cacheKeyPrefix, ID id, Class<R> type, String lockKeyPrefix, Function<ID, R> dbFallback, long expireTime, TimeUnit unit) {
+        // 从缓存中获取热点数据
+        String cacheKey = cacheKeyPrefix + id;
+        String json = stringRedisTemplate.opsForValue().get(cacheKey);
         // 判断缓存是否命中（由于是热点数据，提前进行缓存预热，默认缓存一定会命中）
         if (StrUtil.isBlank(json)) {
+            // 缓存未命中，说明查到的不是热点key，直接返回空
             return null;
         }
-
+        // 缓存命中，先把json反序列化为逻辑过期对象
         RedisData redisData = JSONUtil.toBean(json, RedisData.class);
-        R r = JSONUtil.toBean(JSONUtil.toJsonStr(redisData.getData()), type);
-
+        // 将Object对象转成JSONObject再反序列化为目标对象
+        R r = JSONUtil.toBean((JSONObject) redisData.getData(), type);
+        // 判断是否逻辑过期
         if (redisData.getExpireTime().isAfter(LocalDateTime.now())) {
+            // 未过期，直接返回正确数据
             return r;
         }
-
+        // 已过期，先尝试获取互斥锁，再判断是否需要缓存重建
         String lockKey = lockKeyPrefix + id;
+        // 判断是否获取锁成功
         if (tryLock(lockKey)) {
             // 在线程1重建缓存期间，线程2进行过期判断，假设此时key是过期状态，线程1重建完成并释放锁，线程2立刻获取锁，并启动异步线程执行重建，那此时的重建就与线程1的重建重复了
             // 因此需要在线程2获取锁成功后，在这里再次检测redis中缓存是否过期（DoubleCheck），如果未过期则无需重建缓存，防止数据过期之后，刚释放锁就有线程拿到锁的情况，重复访问数据库进行重建
-            json = stringRedisTemplate.opsForValue().get(key);
+            json = stringRedisTemplate.opsForValue().get(cacheKey);
             // 缓存命中，先把json反序列化为逻辑过期对象
             redisData = JSONUtil.toBean(json, RedisData.class);
-
-            r = JSONUtil.toBean(JSONUtil.toJsonStr(redisData.getData()), type);
+            // 将Object对象转成JSONObject再反序列化为目标对象
+            r = JSONUtil.toBean((JSONObject) redisData.getData(), type);
             // 判断是否逻辑过期
             if (redisData.getExpireTime().isAfter(LocalDateTime.now())) {
+                // 命中且未过期，直接返回新数据
                 return r;
             }
+            // 获取锁成功，开启一个独立子线程去重建缓存
             CACHE_REBUILD_EXECUTOR.submit(() -> {
                 try {
-                    R r1 = dbFallback.apply(id);
-                    setWithLogicalExpire(key, r1, time, unit);
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    // 查询数据库
+                    R result = dbFallback.apply(id);
+                    // 写入redis
+                    this.setWithLogicalExpire(cacheKey, result, expireTime, unit);
                 } finally {
-                    unlock(lockKey);
+                    // 释放锁
+                    unLock(lockKey);
                 }
             });
         }
-
+        // 获取锁失败，直接返回过期的旧数据
         return r;
     }
 
     /**
-     * 尝试获取锁
+     * 尝试获取锁，判断是否获取锁成功
+     * setIfAbsent()：如果缺失不存在这个key，则可以set，返回true；存在key不能set，返回false。相当于setnx命令
      *
-     * @param key 锁的key
-     * @return 是否获取成功
+     * @param lockKey 互斥锁的key
+     * @return 是否获取到锁
      */
-    private boolean tryLock(String key) {
-        Boolean flag = stringRedisTemplate.opsForValue().setIfAbsent(key, "1", LOCK_SHOP_TTL, TimeUnit.SECONDS);
-        return BooleanUtil.isTrue(flag);
+    private boolean tryLock(String lockKey) {
+        // 原子命令：set lock value ex 10 nx
+        Boolean isGetLock = stringRedisTemplate.opsForValue().setIfAbsent(lockKey, "1", 10L, TimeUnit.SECONDS);
+        // 为了避免Boolean直接返回自动拆箱未null，用工具包将null和false都返回为false
+        return BooleanUtil.isTrue(isGetLock);
     }
 
     /**
-     * 释放锁
+     * 释放互斥锁
      *
-     * @param key 锁的key
+     * @param lockKey 互斥锁的key
      */
-    private void unlock(String key) {
-        stringRedisTemplate.delete(key);
+    private void unLock(String lockKey) {
+        if (BooleanUtil.isTrue(stringRedisTemplate.hasKey(lockKey))) {
+            stringRedisTemplate.delete(lockKey);
+        }
     }
-
 }
 
 

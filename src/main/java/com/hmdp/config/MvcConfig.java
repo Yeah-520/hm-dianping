@@ -17,14 +17,16 @@ public class MvcConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         // 1. 添加登录拦截器
-        registry.addInterceptor(new LoginInterceptor())
+        registry.addInterceptor(new LoginInterceptor(stringRedisTemplate))
+                // 排除不需要拦截的请求路径
                 .excludePathPatterns(
-                        "/voucher/**",
-                        "/shop/**",
-                        "/shop_type/**",
-                        "/blog/hot",
                         "/user/code",
-                        "/user/login"
+                        "/user/login",
+                        "/blog/hot",
+                        "/shop/**",
+                        "/shop-type/**",
+                        "/voucher/**",
+                        "/upload/**"
                 ).order(1);
         // 2. 添加刷新令牌的拦截器
         registry.addInterceptor(new RefreshTokenInterceptor(stringRedisTemplate)).addPathPatterns("/**").order(0);

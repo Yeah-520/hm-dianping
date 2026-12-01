@@ -54,15 +54,23 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             return Result.fail("验证码发送过于频繁，请稍后再试");
         }
 
+        // 生成验证码
         String code = RandomUtil.randomString(6);
 
         stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY + phone, code, LOGIN_CODE_TTL, TimeUnit.MINUTES);
-        // TODO 发送短信验证码
+        // 模拟发送短信验证码
         log.debug("验证码 = " + code);
 
         return Result.ok();
     }
 
+    /**
+     * 登录、注册
+     *
+     * @param loginForm 验证码登录：手机号、验证码；密码登录：手机号、密码
+     * @param session   session中获取验证码，保存用户到session
+     * @return 登录结果
+     */
     @Override
     public Result login(LoginFormDTO loginForm, HttpSession session) {
         String phone = loginForm.getPhone();
@@ -101,18 +109,19 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
                 user = createUserWithPhone(phone);
             }
         }
-
+        // 随机生成token，作为登录令牌，相当于JsessionId
+        // fastUUID比randomUUID生成速度更快，toString(true)表示生成的UUID不带-短横线分隔
         String token = UUID.randomUUID().toString(true);
-
+        // 将UserDTO对象转为HashMap存储
         UserDTO userDTO = BeanUtil.copyProperties(user, UserDTO.class);
-
         Map<String, Object> userMap = BeanUtil.beanToMap(userDTO, new HashMap<>(),
                 CopyOptions.create()
                         .setIgnoreNullValue(true)
+                        // 参数：字段名和字段值，返回值是修改后的字段值。将字段值转为字符串
                         .setFieldValueEditor((fieldName, fieldValue) -> fieldValue.toString()));
-
+        // 保存用户信息到redis中
         stringRedisTemplate.opsForHash().putAll(LOGIN_USER_KEY + token, userMap);
-
+        // 设置用户信息的有效期
         stringRedisTemplate.expire(LOGIN_USER_KEY + token, LOGIN_USER_TTL, TimeUnit.MINUTES);
 
         // 返回 token，前端会将其存入 sessionStorage 并随请求头 authorization 回传

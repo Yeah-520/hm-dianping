@@ -8,6 +8,7 @@ import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.UserInfo;
 import com.hmdp.service.IUserInfoService;
 import com.hmdp.service.IUserService;
+import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -66,10 +67,16 @@ public class UserController {
      */
     @PostMapping("/logout")
     public Result logout(HttpServletRequest request) {
-        // 从请求头取出 token 并删除 Redis 中的用户信息
-        String token = request.getHeader("authorization");
-        if (StrUtil.isNotBlank(token)) {
-            stringRedisTemplate.delete(LOGIN_USER_KEY + token);
+        // 销毁ThreadLocal中的用户信息
+        UserHolder.removeUser();
+        // 销毁session
+        request.getSession().invalidate();
+        // 获取请求头中的token
+        String tokenKey = LOGIN_USER_KEY + request.getHeader("authorization");
+        // 判断redis中的tokenKey是否存在
+        if (stringRedisTemplate.hasKey(tokenKey)) {
+            // 使redis中的token失效
+            stringRedisTemplate.delete(tokenKey);
         }
         return Result.ok();
     }

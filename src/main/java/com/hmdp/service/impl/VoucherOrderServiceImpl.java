@@ -37,6 +37,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Override
     public Result seckillVoucher(Long voucherId) {
         SeckillVoucher voucher = seckillVoucherService.getById(voucherId);
+        // 秒杀券不存在时直接返回友好提示，避免 NPE
+        if (voucher == null) {
+            return Result.fail("秒杀券不存在！");
+        }
 
         if (voucher.getBeginTime().isAfter(LocalDateTime.now())) {
             return Result.fail("秒杀尚未开始！");
