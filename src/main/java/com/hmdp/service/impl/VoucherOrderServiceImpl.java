@@ -10,12 +10,15 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.utils.RedisIdWorker;
 import com.hmdp.utils.UserHolder;
 import org.springframework.aop.framework.AopContext;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.time.LocalDateTime;
+
+import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_ORDER;
 
 /**
  * <p>
@@ -33,6 +36,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @Resource
     private RedisIdWorker redisIdWorker;
+
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
 
     @Override
     public Result seckillVoucher(Long voucherId) {
@@ -54,43 +60,65 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             return Result.fail("库存不足！");
         }
 
+        // 判断是否是一人一单，如果是再去下订单
         Long userId = UserHolder.getUser().getId();
-        // 保证同一个 userId，拿到同一个 String 锁对象，实现锁的全局唯一性，用来实现「一人一单」的悲观锁控制
-        synchronized (userId.toString().intern()) {
-            // 获取代理对象
+        // 创建锁对象
+        SimpleRedisLock lock = new SimpleRedisLock(SECKILL_VOUCHER_ORDER + userId, stringRedisTemplate);
+        // 尝试获取锁
+        boolean isLock = lock.tryLock(10L);
+        // 获取锁失败
+        if (!isLock) {
+            // 获取锁失败，返回错误信息或重试
+            return Result.fail("不允许重复下单，一个人只允许下一单");
+        }
+
+        try {
+            // 使用AopContext.currentProxy()方法拿到当前目标对象的代理对象
             IVoucherOrderService proxy = (IVoucherOrderService) AopContext.currentProxy();
-            // 调用代理对象的 createVoucherOrder 方法
-            return proxy.createVoucherOrder(voucherId);
+            // 使用带有事务功能的代理对象去调用
+            return proxy.createSecKillVoucherOrder(userId, voucherId);
+        } finally {
+            // 释放锁
+            lock.unlock();
         }
     }
 
+    /**
+     * 判断是否是一人一单，如果是再去创建秒杀券订单
+     *
+     * @param userId    用户id
+     * @param voucherId 订单id
+     * @return 订单id
+     */
     @Override
-    @NonNull
     @Transactional
-    public Result createVoucherOrder(Long voucherId) {
-        // 判断用户是否已经购买过该优惠券
-        Long userId = UserHolder.getUser().getId();
+    public Result createSecKillVoucherOrder(Long userId, Long voucherId) {
+        // 根据用户id和优惠券id查询订单是否存在
         int count = query().eq("user_id", userId).eq("voucher_id", voucherId).count();
         if (count > 0) {
-            return Result.fail("用户已经购买过该优惠券！");
+            // 该用户已经购买过了，不允许下多单
+            return Result.fail("该秒杀券用户已经购买过一次了！");
         }
         // 扣减库存
         boolean success = seckillVoucherService.update()
-                .setSql("stock = stock - 1")    // 扣减库存
-                .eq("voucher_id", voucherId).gt("stock", 0)    // 确保库存充足
+                .setSql("stock = stock - 1")    // set stoke = stoke - 1
+                .eq("voucher_id", voucherId).gt("stock", 0)    // where id = ? and stock > 0
                 .update();
-
         if (!success) {
-            return Result.fail("库存不足！");
+            // 扣减失败
+            throw new RuntimeException("扣减失败，秒杀券扣减失败（库存不足）！");
         }
-
+        // 创建订单
         VoucherOrder voucherOrder = new VoucherOrder();
-        long orderId = redisIdWorker.nextId("order:");
-        voucherOrder.setId(orderId);
-        voucherOrder.setUserId(userId);
-        voucherOrder.setVoucherId(voucherId);
-        save(voucherOrder);
-
-        return Result.ok(orderId);
+        voucherOrder.setId(redisIdWorker.nextId(SECKILL_VOUCHER_ORDER));  // 订单id
+        voucherOrder.setUserId(userId);   // 用户id
+        voucherOrder.setVoucherId(voucherId);   // 代金券id
+        success = this.save(voucherOrder);
+        if (!success) {
+            // 创建秒杀券订单失败
+            throw new RuntimeException("创建秒杀券订单失败！");
+        }
+        // 返回订单id
+        return Result.ok(voucherOrder.getId());
     }
 }
