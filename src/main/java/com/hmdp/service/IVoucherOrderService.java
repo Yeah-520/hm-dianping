@@ -6,7 +6,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 
 /**
  * <p>
- *  服务类
+ * 服务类
  * </p>
  *
  * @author 虎哥
@@ -15,6 +15,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 public interface IVoucherOrderService extends IService<VoucherOrder> {
     /**
      * 秒杀下单优惠券
+     *
      * @param voucherId 优惠券id
      * @return 下单id
      */
@@ -22,7 +23,8 @@ public interface IVoucherOrderService extends IService<VoucherOrder> {
 
     /**
      * 判断是否是一人一单，如果是再去创建秒杀券订单
-     * @param userId 用户id
+     *
+     * @param userId    用户id
      * @param voucherId 订单id
      * @return 订单id
      */
