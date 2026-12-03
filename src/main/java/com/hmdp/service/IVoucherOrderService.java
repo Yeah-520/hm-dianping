@@ -28,5 +28,13 @@ public interface IVoucherOrderService extends IService<VoucherOrder> {
      * @param voucherId 订单id
      * @return 订单id
      */
-    Result createSecKillVoucherOrder(Long userId, Long voucherId);
+    //Result createSecKillVoucherOrder(Long userId, Long voucherId);
+
+    /**
+     * 将创建的秒杀券订单异步写入数据库
+     *
+     * @param voucherOrder 订单信息
+     */
+    void createSecKillVoucherOrder(VoucherOrder voucherOrder);
+
 }
